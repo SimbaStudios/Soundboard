@@ -69,8 +69,10 @@ static std::atomic<float> g_taskProgress{-1.0f};
 static std::mutex g_taskMessageMutex;
 static std::wstring g_taskMessage;
 static bool g_taskIsDependency=true,g_urlPopupOpen=false;
+static bool g_categoryPopupOpen=false;
 static std::chrono::steady_clock::time_point g_taskStartedAt{};
 static char g_urlInput[2048]{};
+static char g_categoryInput[128]{};
 static std::atomic<HANDLE> g_decodeProcess{nullptr};
 static std::mutex g_decodeProcessMutex;
 static fs::path g_currentSource;
@@ -349,6 +351,25 @@ static void ScanSounds() {
     g_selectedCategory=0;if(!previousCategory.empty()){auto it=std::find(g_categories.begin(),g_categories.end(),previousCategory);if(it!=g_categories.end())g_selectedCategory=(int)(it-g_categories.begin());}
     if (g_audioFiles.empty()) g_playbackState=L"No supported audio files found";
 }
+static bool CreateCategory(const std::wstring& name) {
+    if(name.empty()||name==L"."||name==L".."||name.back()==L'.'||name.back()==L' '||Lower(name)==L"all"||Lower(name)==L"uncategorized"){
+        g_playbackState=L"Enter a valid category name";return false;
+    }
+    if(name.find_first_of(L"\\/:*?\"<>|")!=std::wstring::npos||std::any_of(name.begin(),name.end(),[](wchar_t c){return c<32;})){
+        g_playbackState=L"Category names cannot contain \\ / : * ? \" < > |";return false;
+    }
+    std::wstring device=Lower(fs::path(name).stem().wstring());
+    if(device==L"con"||device==L"prn"||device==L"aux"||device==L"nul"||
+       (device.size()==4&&(device.substr(0,3)==L"com"||device.substr(0,3)==L"lpt")&&device[3]>=L'1'&&device[3]<=L'9')){
+        g_playbackState=L"That name is reserved by Windows";return false;
+    }
+    std::error_code ec;fs::path path=g_soundsRoot/name;
+    if(fs::exists(path,ec)){g_playbackState=L"A category with that name already exists";return false;}
+    ec.clear();if(!fs::create_directory(path,ec)||ec){g_playbackState=L"Could not create the category folder";return false;}
+    ScanSounds();g_soundRefreshPending=false;
+    auto it=std::find(g_categories.begin(),g_categories.end(),name);if(it!=g_categories.end())g_selectedCategory=(int)(it-g_categories.begin());
+    g_playbackState=L"Created category: "+name;return true;
+}
 static void StartSoundFolderWatcher(){
     g_soundWatchHandle=FindFirstChangeNotificationW(g_soundsRoot.c_str(),TRUE,FILE_NOTIFY_CHANGE_FILE_NAME|FILE_NOTIFY_CHANGE_DIR_NAME|FILE_NOTIFY_CHANGE_LAST_WRITE|FILE_NOTIFY_CHANGE_SIZE);
     if(g_soundWatchHandle==INVALID_HANDLE_VALUE)return;g_soundWatchStop=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!g_soundWatchStop){FindCloseChangeNotification(g_soundWatchHandle);g_soundWatchHandle=INVALID_HANDLE_VALUE;return;}
@@ -480,6 +501,7 @@ static void render() {
     ImGui::SameLine(0,S(12)); std::vector<std::string> categoryNames; std::vector<const char*> categoryLabels; categoryNames.reserve(g_categories.size());
     for (const auto& c:g_categories) categoryNames.push_back(Utf8(c)); for (const auto& c:categoryNames) categoryLabels.push_back(c.c_str());
     ImGui::SetNextItemWidth(S(185)); if(categoryLabels.empty()){const char* all[]={"All"};ImGui::Combo("##category",&g_selectedCategory,all,1);}else {g_selectedCategory=(std::clamp)(g_selectedCategory,0,(int)categoryLabels.size()-1);ImGui::Combo("##category",&g_selectedCategory,categoryLabels.data(),(int)categoryLabels.size());}
+    ImGui::SameLine(0,S(8));ImGui::PushStyleColor(ImGuiCol_Button,col(accent));ImGui::PushStyleColor(ImGuiCol_ButtonHovered,col(ImVec4(.58f,.96f,.76f,1)));if(ImGui::Button("+##create-category",ImVec2(S(38),ImGui::GetFrameHeight()))){g_categoryInput[0]='\0';g_categoryPopupOpen=true;ImGui::OpenPopup("Create category");}ImGui::PopStyleColor(2);if(ImGui::IsItemHovered())ImGui::SetTooltip("Create a category folder");
 
     ImGui::SetCursorPos(ImVec2(S(24),S(96))); ImGui::TextColored(muted,"Mic Device:"); ImGui::SameLine(0,S(10)); ImGui::SetNextItemWidth(S(430));
     std::vector<const char*> outputLabels;for(const auto& d:g_waveDevices)outputLabels.push_back(d.label.c_str());
@@ -505,6 +527,13 @@ static void render() {
         ImGui::SetNextItemWidth(S(420));ImGui::InputTextWithHint("##media-url","https://...",g_urlInput,sizeof(g_urlInput),ImGuiInputTextFlags_EnterReturnsTrue);
         if(ImGui::Button("Download",ImVec2(S(120),S(34)))){const std::wstring url=FromUtf8(g_urlInput);fs::path destination=g_soundsRoot;if(g_selectedCategory>0&&g_selectedCategory<(int)g_categories.size()&&g_categories[g_selectedCategory]!=L"Uncategorized")destination/=g_categories[g_selectedCategory];if(StartUrlDownload(url,destination)){g_urlInput[0]='\0';ImGui::CloseCurrentPopup();g_urlPopupOpen=false;}else g_playbackState=L"Enter a valid HTTP or HTTPS URL";}
         ImGui::SameLine();if(ImGui::Button("Cancel",ImVec2(S(100),S(34)))){ImGui::CloseCurrentPopup();g_urlPopupOpen=false;}ImGui::EndPopup();
+    }
+    if(ImGui::BeginPopupModal("Create category",&g_categoryPopupOpen,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)){
+        ImGui::TextWrapped("Create a folder inside your Sounds folder. The new category will be selected for imports and URL downloads.");
+        ImGui::SetNextItemWidth(S(320));bool submit=ImGui::InputTextWithHint("##category-name","Category name",g_categoryInput,sizeof(g_categoryInput),ImGuiInputTextFlags_EnterReturnsTrue);
+        if(submit&&CreateCategory(FromUtf8(g_categoryInput))){g_categoryPopupOpen=false;ImGui::CloseCurrentPopup();}
+        if(ImGui::Button("Create",ImVec2(S(110),S(34)))){if(CreateCategory(FromUtf8(g_categoryInput))){g_categoryPopupOpen=false;ImGui::CloseCurrentPopup();}}
+        ImGui::SameLine();if(ImGui::Button("Cancel",ImVec2(S(100),S(34)))){g_categoryPopupOpen=false;ImGui::CloseCurrentPopup();}ImGui::EndPopup();
     }
     ImGui::SetCursorPos(ImVec2(size.x*.38f,size.y-S(20))); ImGui::TextColored(muted,"© 2026 SimbaTheCat - MIT Licensed");
 

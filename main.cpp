@@ -557,6 +557,8 @@ int WINAPI wWinMain(HINSTANCE hInstance,HINSTANCE, PWSTR,int) {
     wchar_t executablePath[MAX_PATH]{};
     GetModuleFileNameW(nullptr, executablePath, MAX_PATH);
     const fs::path executableDirectory=fs::path(executablePath).parent_path();
+    const int dependencyConsent=MessageBoxW(nullptr,L"Soundboard needs FFmpeg and yt-dlp for audio playback and URL downloads. Check for updates and download or install dependencies now?\n\nChoose No to close Soundboard.",L"Soundboard - Dependencies",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
+    if(dependencyConsent!=IDYES)return 0;
     if(!InitializeAppFolders(executableDirectory)){MessageBoxW(nullptr,L"Could not create the Soundboard folders under Documents.",L"Soundboard",MB_OK|MB_ICONERROR);return 1;}
     wchar_t windowsPath[MAX_PATH]{};
     GetWindowsDirectoryW(windowsPath, MAX_PATH);
